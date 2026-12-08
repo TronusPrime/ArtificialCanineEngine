@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "tick": {
+    "seq": "int",
+    "t": "float",
+    "entities": "list"
+  },
+  "entity": {
+    "entity_id":         {"type": "str",   "nullable": false},
+    "category":          {"type": "str",   "nullable": false},
+    "bearing_rad":       {"type": "float", "nullable": false},
+    "elevation_rad":     {"type": "float", "nullable": false},
+    "distance_m":        {"type": "float", "nullable": true},
+    "size_m":            {"type": "float", "nullable": true},
+    "p_exists":          {"type": "float", "nullable": false},
+    "p_category":        {"type": "float", "nullable": false},
+    "p_identity":        {"type": "float", "nullable": true},
+    "status":            {"type": "str",   "nullable": false},
+    "time_since_seen_s": {"type": "float", "nullable": false},
+    "approach_mps":      {"type": "float", "nullable": false},
+    "bearing_sigma_rad": {"type": "float", "nullable": true},
+    "distance_sigma_m":  {"type": "float", "nullable": true},
+    "age_s":             {"type": "float", "nullable": false},
+    "color_words":       {"type": "list",  "nullable": false}
+  }
+}
