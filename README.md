@@ -2,7 +2,7 @@
 
 A simulated golden retriever puppy whose personality is shaped by how it is raised.
 
-Two puppies start from the same brain. One owner is patient and rewards calm behaviour; another is inconsistent. Over a simulated season they should grow into measurably different dogs. The brain behind that is built from parts that each come from real-dog data or real neuroscience, and every decision it makes can be inspected. Everything runs offline on a laptop, with a small embedded board (Jetson Orin Nano) as the later target.
+Two puppies start from the same brain. One owner is patient and rewards calm behaviour; another is inconsistent. Over a simulated season they should grow into measurably different dogs. The brain behind that is built from parts that each come from real-dog data or real neuroscience, and every decision it makes can be inspected. Everything runs offline on a laptop, with a small embedded board (Jetson Orin Nano) as the later target. It can now see through a real stereo camera: it notices things, knows which way they are, and reacts to them.
 
 This README walks through what is in the repository today, how the pieces fit, and where it is going.
 
@@ -11,6 +11,8 @@ This README walks through what is in the repository today, how the pieces fit, a
 ## The brain, in one picture
 
 ```
+        eyes: stereo camera ──► "what is it, which way, how far?"
+                       │
               what the dog perceives
                        │
         ┌──────────────┼──────────────────┐
@@ -52,6 +54,9 @@ Each box is a separate module with its own tests. They are built and checked one
 | Needs | `src/ace/runtime/needs.py` | Battery, play, social and novelty needs that rise and fall with what the dog does, and pull on its mood |
 | Measuring behaviour | `src/ace/eval/sequences.py` | Turns a run of the dog's choices into phases, timings and intensities, so behaviour can be tested |
 | Shared types | `src/ace/contracts.py` | The small frozen dataclasses passed between modules |
+| Eyes | `vision/src/ace_vision/` | Camera thread, a cheap motion check, an object detector, and the geometry that turns a box into a direction and a distance |
+| Percept wire | `schema/percepts_v1.json`, `vision/src/ace_vision/wire.py` | What the eyes tell the brain: one versioned, validated JSON line per tick |
+| Live loop | `src/ace/live/` | Reads what the eyes send, steps beliefs and emotions, and prints what the dog sees and feels |
 
 The raw datasets are not included, only summary statistics derived from them. See `NOTICE`.
 
@@ -67,7 +72,12 @@ python -m venv .venv
 .venv/bin/python -m pytest
 ```
 
-Python 3.12 or newer. The brain itself needs only numpy.
+Python 3.12 or newer. The brain itself needs only numpy. The eyes are a separate package with extras for the camera and detector:
+
+```bash
+.venv/bin/pip install -e "vision[lab]"
+.venv/bin/python -m pytest vision/tests
+```
 
 ### 1. Every puppy is different
 
@@ -196,6 +206,78 @@ time_in        {'A': 4, 'C': 4, 'R': 10, 'P': 4}
 
 It also reports backsteps (falling back to an earlier phase), how many times the dog switched goals, and whether the intensity of play tracks the emotion driving it. Sequences are data, so a new situation is a new definition, not new code.
 
+### 5. Eyes
+
+ACE's eyes are an Arducam B0574: two 1920×1200 cameras side by side, like a pair of eyes. For now it uses the left one; depth from the pair comes next. Seeing runs in its own process, which sends the brain small facts about each thing, never pictures:
+
+```
+camera thread ──► newest frame ──► motion check (every frame, on a small gray copy)
+                                         │  something moved, or 0.25 s passed
+                                         ▼
+                                 object detector (YOLOX-S, 80 everyday categories)
+                                         │  boxes
+                                         ▼
+               per thing: what it is, which way, how far, how sure, how old
+                                         │  one JSON line per tick, 10 times a second
+                                         ▼
+                      brain: beliefs and emotions step, and say what changed
+```
+
+Direction comes from the pinhole camera model: a box's center `u` pixels from the image center is at `atan((cx − u) / f)` radians, left positive. Distance comes from size: a 6.5 cm ball that looks 34 pixels wide is about `f × 0.065 / 34` metres away.
+
+You can try the whole path without a camera. A ball rolls across the view, one metre away:
+
+```python
+import json
+from pathlib import Path
+from ace.contracts import EmotionalTendencies, Needs
+from ace.core.beliefs import Beliefs
+from ace.core.emotions import EmotionCore
+from ace.live.loop import LiveLoop
+from ace.live.wire_in import entities_from_wire
+from ace_vision.percepts import Detection, entity_records
+from ace_vision.wire import encode_tick, decode_tick
+
+prior = json.loads(Path("data/derived/emotion_prior.json").read_text())
+bands = tuple((b["up_to_level"], b["multiplier"]) for b in prior["speeds"]["calm_down_bands"])
+pup = EmotionCore(EmotionalTendencies(*[0.5] * 7), bands)
+loop = LiveLoop(pup, Beliefs(), Needs(battery=1.0, play=0.0, social=0.0, novelty=0.0))
+
+for t, x in [(0.0, 300), (1.0, 640), (2.0, 980)]:          # the ball's center, in pixels
+    ball = Detection((x - 17, 343, x + 17, 377), 0.9, "sports ball")
+    recs = entity_records([ball], (1280, 720), 528.5, {"sports ball": 0.065},
+                          t_capture_s=t, now_s=t + 0.08)
+    line = encode_tick(seq=int(t) + 1, t_s=t + 0.08, entities=recs)   # what goes down the pipe
+    for out in loop.step(entities_from_wire(decode_tick(line), "desk"), now_s=t):
+        print(out)
+```
+
+```
+see sports_ball_1 1.01 m 33° left
+feel seeking 0.10→0.30
+see sports_ball_1 1.01 m 0° ahead
+see sports_ball_1 1.01 m 33° right
+```
+
+The ball is new, so seeking jumps. Something new and close also carries a little wariness at first, because the dog has no reason yet to think it's harmless; as it stays quiet, the belief settles and the wariness fades.
+
+With the camera plugged in, run the two halves joined by a pipe. `--show` opens a window with a labelled box around everything it sees, and a short trail behind each one:
+
+```bash
+# from WSL; python.exe is a Windows Python with the vision package and opencv-python installed
+python.exe -m ace_vision --show | .venv/bin/python -m ace.live
+```
+
+Measured on a laptop CPU (Intel i7-12700H, no GPU yet):
+
+| | |
+|---|---|
+| Camera | 28 frames a second, both eyes at 2560×720 |
+| Detector | 57 ms per frame (median), 640×640 input |
+| Capture to the brain | 78 ms typical, 125 ms at the 95th percentile |
+
+Capture currently uses the Windows camera API: under WSL2, the camera's USB3 video doesn't survive the USB/IP passthrough (frames arrive empty), so the eyes run on Windows Python and pipe into the brain in WSL. The detector's weights are downloaded, not included; the command is at the top of `vision/src/ace_vision/detector.py`.
+
 ---
 
 ## Design choices
@@ -205,6 +287,7 @@ It also reports backsteps (falling back to an earlier phase), how many times the
 - **Decide first, then learn.** The decision-making core is built and tested on hand-made moments before the learning center, and both before the simulated world.
 - **Deterministic.** Every random draw takes a generator passed in, so any run replays exactly from its seed.
 - **Small and offline.** No cloud services. The language model is small enough to run locally, and only ever picks from options the scorer offers.
+- **Eyes send facts, not pictures.** The vision process turns each frame into a few small records and moves on. Frames are not stored, and the brain never sees pixels.
 
 ---
 
@@ -216,16 +299,20 @@ It also reports backsteps (falling back to an earlier phase), how many times the
 | 2 | Behaviour targets from VIDOPET | done |
 | 3 | Emotion prior from Darwin's Ark and C-BARQ | done |
 | 4 | Decision core: emotions, beliefs, fit scorer, selection, language-model reviewer | in progress |
-| 5 | Learning center modelled on the fruit fly mushroom body, compared against simpler learners on a test bench, including a spiking version | next |
-| 6 | Smallest world loop: a room, perception, skills, one scripted owner, exact replay | |
-| 7 | Brain cam: a live view of every decision | |
-| 8 | Personality drift with upbringing | |
-| 9 | Memory and sleep consolidation | |
-| 10 | Hearing: learning words from the owner's voice | |
-| 11 | Scripted owners and the main experiment: same puppy, different upbringing, different dog | |
+| 5 | Eyes: a real camera, object detection, and which way and how far each thing is | first version working |
+| 6 | Learning center modelled on the fruit fly mushroom body, compared against simpler learners on a test bench, including a spiking version | next |
+| 7 | Eyes, continued: depth from both cameras, keeping track of things over time, knowing its owner, running on the Jetson | |
+| 8 | Smallest world loop: a room, perception, skills, one scripted owner, exact replay | |
+| 9 | Brain cam: a live view of every decision | |
+| 10 | Personality drift with upbringing | |
+| 11 | Memory and sleep consolidation | |
+| 12 | Hearing: learning words from the owner's voice | |
+| 13 | Scripted owners and the main experiment: same puppy, different upbringing, different dog | |
 
 ---
 
 ## Data and credits
 
 ACE uses summary statistics derived from Darwin's Ark (Morrill et al. 2022, CC0), the VIDOPET database (Turcsán et al. 2018, CC BY 4.0) and C-BARQ survey data (Ghirlanda et al. 2013, CC BY 4.0). Full citations and the changes made are in [`NOTICE`](NOTICE).
+
+The eyes use the YOLOX object detector (Megvii, Apache-2.0): its code and pretrained weights are fetched from the official release at setup and are not included here.
