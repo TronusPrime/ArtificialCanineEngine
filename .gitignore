@@ -6,3 +6,4 @@ data/raw/
 models/
 *.gguf
 arducam_*.png
+changelist.md

@@ -1,5 +1,7 @@
-import numpy as np
 import threading
+import time
+
+import numpy as np
 
 class LatestFrame:
     def __init__(self):
@@ -20,4 +22,38 @@ class LatestFrame:
             if self._counter > after_seq:
                 return (self._counter, self._frame, self._timestamp)
             return None
-        
+
+
+def start_camera(buf, index=0, width=2560, height=720, fps=30) -> threading.Thread:
+    """Open the stereo camera and feed its left eye into `buf` from a daemon thread.
+    Windows capture (MSMF): usbipd can't carry the camera's USB3 video into WSL.
+    The mode is set before the first read; changing it on an open capture gives crops.
+    """
+    import cv2
+
+    cap = cv2.VideoCapture(index, cv2.CAP_MSMF)
+    if not cap.isOpened():
+        raise RuntimeError(f"[start_camera]: camera {index} did not open")
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_FPS, fps)
+
+    got = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    if got != (width, height):
+        cap.release()
+        raise RuntimeError(f"[start_camera]: camera {index} gave {got[0]}x{got[1]}, not {width}x{height}; wrong camera?")
+
+    half = width // 2
+
+    def run():
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                time.sleep(0.01)    # camera hiccup: don't spin
+                continue
+            # left eye only; .copy() because OpenCV may reuse the frame's memory
+            buf.put(frame[:, :half].copy(), time.monotonic())
+
+    t = threading.Thread(target=run, name="camera", daemon=True)
+    t.start()
+    return t
