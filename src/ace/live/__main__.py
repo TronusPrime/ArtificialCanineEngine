@@ -23,7 +23,7 @@ def test_pup() -> LiveLoop:
     prior = json.loads(PRIOR_PATH.read_text())
     bands = tuple((b["up_to_level"], b["multiplier"]) for b in prior["speeds"]["calm_down_bands"])
     core = EmotionCore(EmotionalTendencies(*[0.5] * 7), bands)
-    return LiveLoop(core, Beliefs(), Needs(1.0, 0.0, 0.0, 0.0))
+    return LiveLoop(core, Beliefs(), Needs(1.0, 0.5, 0.3, 0.4))
 
 
 def check(msg) -> None:
