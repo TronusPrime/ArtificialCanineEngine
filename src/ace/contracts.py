@@ -152,3 +152,27 @@ class ScoredGoal:
     score: float
     terms: Mapping[str, float | str]
     pers: float
+    
+@dataclass(frozen=True, slots=True)
+class Switch:
+    rival: GoalCandidate
+    shortlist: tuple[ScoredGoal, ...]
+
+@dataclass(frozen=True, slots=True)
+class ReviewContext:
+    shortlist: tuple[ScoredGoal, ...]
+    current: GoalCandidate | None
+    labels: Mapping[str, str]
+    situation_text: str
+    personality_text: str
+    memories: tuple[str, ...]
+    heard_text: str
+    recent_thoughts: tuple[str, ...]
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    choice: GoalCandidate | None
+    thought: str
+    source: str
+    shortlist: tuple[ScoredGoal, ...]
+    latency_ms: float
