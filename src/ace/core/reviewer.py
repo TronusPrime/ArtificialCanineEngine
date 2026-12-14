@@ -25,6 +25,7 @@ class Reviewer:
         try:
             text = self.client.complete(system, user, choice_grammar(len(ids)), seed, timeout_s=self.timeout_s)
             first, _, thought = text.partition("\n")
+            thought = thought.partition("\n")[0]
             n = int(first)                      # "two" → ValueError → fallback
             if not 1 <= n <= len(ids):
                 raise ValueError(f"off-menu number: {n}")
