@@ -1,7 +1,9 @@
 from dataclasses import dataclass, field
 from collections.abc import Mapping
+import dataclasses
 import numpy as np
 
+OWNER_GOALS = ("go_to_owner", "follow_owner", "seek_attention", "look_to_owner", "wait_by_door")
 
 @dataclass(frozen=True)
 class Phase:
@@ -11,6 +13,8 @@ class Phase:
     until_intensity: int | None = None     # row stops matching once any earlier sample had at least this intensity
     within_s: float | None = None          # row matches only if an earlier sample labelled with one of `after`
     after: tuple[str, ...] = ()            #   happened at most `within_s` seconds ago (inclusive)
+    not_about: str | None = None
+    stimulus: str | None = None
 
 @dataclass(frozen=True)
 class SequenceDef:
@@ -23,6 +27,7 @@ class SequenceDef:
     final_run_s: float = 20.0
     final_min_intensity: int = 0
     window_s: float = 300.0
+    timed: bool = False
     
     
 SCARE_AND_RECOVER = SequenceDef(
@@ -55,7 +60,41 @@ OWNER_LEAVES = SequenceDef(
     builds_down_with="panic",
     final_run_s=20, final_min_intensity=1, window_s=600,
 )
-    
+
+OWNER_RETURNS = SequenceDef("owner_returns", phases=(
+    Phase("G", ("go_to_owner", "seek_attention", "zoomies")),
+    Phase("K", ("follow_owner", "look_to_owner", "sit")),
+    Phase("B", (), not_about="owner")),
+    intensity={"zoomies": 4, "seek_attention": 3, "go_to_owner": 3, "follow_owner": 2, "look_to_owner": 1, "sit": 1},
+    builds_down_with="activation")
+
+TOY_OUT_OF_REACH = SequenceDef("toy_out_of_reach", phases=(
+    Phase("T", ("play_with:toy", "steal:toy", "investigate:toy")),
+    Phase("H", ("bark_at:toy", "seek_attention", "look_to_owner")),
+    Phase("G", (), not_about="toy")))
+
+RUNNING_VACUUM = SequenceDef(
+    name="running_vacuum",
+    phases=(
+        Phase("A", ("retreat_from:trigger", "go_to_owner", "bark_at:trigger"), stimulus="on"),
+        *(dataclasses.replace(p, stimulus="off") for p in SCARE_AND_RECOVER.phases),
+    ),
+    optional=SCARE_AND_RECOVER.optional,
+    intensity=SCARE_AND_RECOVER.intensity,
+    builds_up_with=SCARE_AND_RECOVER.builds_up_with,
+    final_min_intensity=SCARE_AND_RECOVER.final_min_intensity,
+    timed=True,
+)
+
+
+def _about(goal, role, roles) -> bool:
+    name, _, target = goal.partition(":")
+    if role == "owner":
+        return name in OWNER_GOALS
+    else:
+        return target == roles.get(role)
+
+
 def _dt(times) -> float:
     dt = times[1] - times[0] if len(times) > 1 else 2.0
     if dt <= 0.0:
@@ -83,27 +122,42 @@ def phase_order(seq)-> list[str]:
             res.append(p.name)
     return res
 
-def classify(seq, timeline, roles) -> list[str | None]:
+def classify(seq, timeline, roles, stim_end_s=None) -> list[str | None]:
     # starting values
     res = []
     phases_seen = set()
     highest_intensity = 0
     last_seen = {}
     rows = []
+    later_rows = []
     intensities =  _intensities(seq, roles)
+    
+    if seq.timed and stim_end_s is None:
+        raise ValueError("[classify]: stim has no end for timed seq")
 
     # 1. we need a bind loop appends to a list that keeps Phases and bound goals together.
     for p in seq.phases:
         bounded_goals = [bind(goal, roles) for goal in list(p.goals)] 
-        rows.append((p, bounded_goals))
-        
+        if not p.not_about:
+            rows.append((p, bounded_goals))
+        else:
+            later_rows.append((p, bounded_goals))
+    rows+=later_rows
     # 2. Loop over timeline
     for t, goal in timeline:
         label = None
         # 3. Loop over the phase and bounded goals contained in rows
         for phase, bounded_goals in rows:
+            # Rule 0: stimulus rows match only while it runs ("on") or after it stops ("off")
+            if phase.stimulus == "on" and t >= stim_end_s:
+                continue
+            if phase.stimulus == "off" and t < stim_end_s:
+                continue
             # Rule 1: If the current goal is not in bounded_goals, fail
-            if goal not in bounded_goals:
+            if phase.not_about:
+                if _about(goal, phase.not_about, roles):
+                    continue
+            elif goal not in bounded_goals:
                 continue
             # Rule 2: If any phase in until_phases has already been seen, fail
             if any(name in phase.until_phases for name in phases_seen):
@@ -199,7 +253,7 @@ def first_bout_s(seq, phases, times) -> float:
             return e - s
     return 0.0
 
-def backsteps(seq, phases, times, triggers=()) -> list[tuple[float, int, bool]]:
+def backsteps(seq, phases, times, triggers=(), stim_end_s=None) -> list[tuple[float, int, bool]]:
     res = []
     order = {o:i for i, o in enumerate(phase_order(seq))}
     prev, furthest = -1, -1
@@ -208,7 +262,7 @@ def backsteps(seq, phases, times, triggers=()) -> list[tuple[float, int, bool]]:
             continue
         # backstep
         if order[p] < prev:
-            res.append((t, furthest - order[p], any(t-4 <= trigger <= t for trigger in triggers)))
+            res.append((t, furthest - order[p], any(t - 4 <= trigger <= t for trigger in triggers) or (stim_end_s is not None and t < stim_end_s)))
         prev = order[p]
         furthest = max(furthest, order[p])
     return res
@@ -309,10 +363,12 @@ def follows_emotion(seq, timeline, phases, roles, emotion, triggers=()) -> tuple
             steps_against += 1
     return (rho, steps_against)
 
-def measure_run(seq, timeline, roles, emotion=None, triggers=()) -> dict:
+def measure_run(seq, timeline, roles, emotion=None, triggers=(), stim_end_s=None) -> dict:
+    if seq.timed and stim_end_s is None:
+        raise ValueError("[measure_run]: stim has no end for timed seq")
     if len(timeline) == 0:
         raise ValueError("[measure_run]: timeline is empty")
-    phases = classify(seq, timeline, roles)
+    phases = classify(seq, timeline, roles, stim_end_s=stim_end_s)
     times = _times_from_timeline(timeline)
     dt = _dt(times)
     first_reach = first_reached(phases, times)
@@ -321,7 +377,7 @@ def measure_run(seq, timeline, roles, emotion=None, triggers=()) -> dict:
     fbs = first_bout_s(seq, phases, times)
     ti = time_in(phases, times)
     io = in_order(seq, first_reach)
-    backstps = backsteps(seq, phases, times, triggers=triggers)
+    backstps = backsteps(seq, phases, times, triggers=triggers, stim_end_s=stim_end_s)
     final_start = final_run_start(seq, timeline, phases, roles)
     check_shares = []
     if len(order) >= 3 and order[-2] in first_reach :
@@ -335,6 +391,20 @@ def measure_run(seq, timeline, roles, emotion=None, triggers=()) -> dict:
             switches += 1
         prev_goal = g
 
+    if final_start is None or stim_end_s is None:
+        from_stop_final_s = None
+    else:
+        from_stop_final_s = final_start - stim_end_s
+        
+    from_stop_first = {}
+    if stim_end_s is None:
+        from_stop_first = {}
+    else:
+        for p_s, t_s in zip(phases, times):
+            if t_s < stim_end_s or p_s is None:
+                continue
+            if p_s not in from_stop_first:
+                from_stop_first[p_s] = t_s - stim_end_s
     return {
         'phases': phases,
         'first_reached': first_reach,
@@ -347,5 +417,7 @@ def measure_run(seq, timeline, roles, emotion=None, triggers=()) -> dict:
         'final_start': final_start,
         'rho': rho,
         'steps_against': steps_against,
-        'switches': switches
+        'switches': switches,
+        'from_stop_final_s': from_stop_final_s,
+        'from_stop_first': from_stop_first
     }
