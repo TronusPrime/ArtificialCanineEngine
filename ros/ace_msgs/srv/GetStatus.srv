@@ -1,0 +1,8 @@
+---
+string goal
+string target
+float32 score
+string[] emotion_names
+float32[] emotion_levels
+uint32 ticks
+bool call_in_flight
