@@ -1,7 +1,5 @@
 from ace_msgs.msg import Thought, Want, Feeling
 
-
-
 def parse_line(line: str) -> list:
     parts = line.split(" ", 1)
     if parts[0] == "think":
@@ -28,5 +26,4 @@ def parse_line(line: str) -> list:
             a = float(ba[1])
             feels.append(Feeling(emotion=thing[0], before=b, after=a))
         return feels
-        
     return []
