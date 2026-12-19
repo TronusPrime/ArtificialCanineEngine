@@ -1,6 +1,8 @@
 from ace.core.reviewer import Reviewer
 from ace.live.__main__ import test_pup
 from ace.runtime.llm_client import LlamaCppClient
+from ace_msgs.srv import GetStatus
+
 import rclpy
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
@@ -22,7 +24,7 @@ class BrainNode(Node):
         seed = self.get_parameter("seed").value
         no_llm = self.get_parameter("no_llm").value
         base_url = self.get_parameter("llm_url").value
-
+        self.create_service(GetStatus, "/brain/status", self.on_status)
         if loop is None:
             if no_llm:
                 self.reviewer = None
@@ -66,6 +68,30 @@ class BrainNode(Node):
                     self.pub_thought.publish(m) 
         self.last_s = now_s
         return lines
+    
+    def on_status(self, request, response):
+        st = self.loop.status()
+        if st.goal is None:
+            response.goal = ""
+        else:
+            response.goal = st.goal
+        
+        if st.target is None:
+            response.target = ""
+        else:
+            response.target = st.target
+            
+        if st.score is None:
+            response.score = float("nan")
+        else:
+            response.score = st.score
+            
+        response.emotion_names = list(st.emotions.keys())
+        response.emotion_levels = list(st.emotions.values())
+        
+        response.ticks = st.ticks
+        response.call_in_flight = st.call_in_flight
+        return response
     
 def main(args=None):
     rclpy.init(args=args)
