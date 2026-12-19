@@ -1,0 +1,11 @@
+vision:
+  ros__parameters:
+    index: 0
+    f_px: 587.0
+    ball_m: 0.057
+    model: yolox_s
+
+brain:
+  ros__parameters:
+    llm_url: "http://127.0.0.1:8090"
+    latency_log: ""
