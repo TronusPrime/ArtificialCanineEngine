@@ -9,6 +9,8 @@ from ace_ros.qos import PERCEPTS_QOS
 from ace_msgs.msg import Percepts
 from ace_ros.convert import tick_to_msg
 from ace_vision.wire import decode_tick
+from visualization_msgs.msg import MarkerArray
+from ace_ros.geometry import markers_for
 
 class VisionNode(Node):
     def __init__(self, **kwargs):
@@ -19,8 +21,10 @@ class VisionNode(Node):
         self.declare_parameter("f_px", 587.0)
         self.declare_parameter("ball_m", 0.057)
         self.declare_parameter("model", "yolox_s")
-        pub = self.create_publisher(Percepts, "/percepts", PERCEPTS_QOS)
-        self.pub = pub
+        pub_p = self.create_publisher(Percepts, "/percepts", PERCEPTS_QOS)
+        pub_m = self.create_publisher(MarkerArray, "/percept_markers", 10)
+        self.pub_p = pub_p
+        self.pub_m = pub_m
         self.source_ended = False
         self.proc = None
         
@@ -28,7 +32,8 @@ class VisionNode(Node):
         time =  self.get_clock().now()
         stamp = time.to_msg() 
         msg = tick_to_msg(tick, stamp)
-        self.pub.publish(msg)
+        self.pub_p.publish(msg)
+        self.pub_m.publish(markers_for(msg))
         return msg
     
     def feed_lines(self, lines) -> int:
