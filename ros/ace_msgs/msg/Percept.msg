@@ -1,0 +1,16 @@
+string entity_id
+string category
+float64 bearing_rad
+float64 elevation_rad
+float64 distance_m
+float64 size_m
+float64 p_exists
+float64 p_category
+float64 p_identity
+string status
+float64 time_since_seen_s
+float64 approach_mps
+float64 bearing_sigma_rad
+float64 distance_sigma_m
+float64 age_s
+string[] color_words

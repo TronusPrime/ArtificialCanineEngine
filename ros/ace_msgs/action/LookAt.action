@@ -1,0 +1,9 @@
+float32 bearing_rad
+float32 elevation_rad
+---
+float32 bearing_rad
+float32 elevation_rad
+bool reached
+---
+float32 bearing_rad
+float32 elevation_rad

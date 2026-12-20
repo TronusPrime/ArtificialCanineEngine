@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import math
 import dataclasses
+from dataclasses import dataclass
 
 from ace.contracts import Moment, Needs, Traits, ReviewContext
 from ace.runtime.narrate import label, situation_text
@@ -21,6 +22,15 @@ THOUGHT_EVERY_S = 10.0    # a thought after this long with no commit or answer
 
 def close_from_distance(distance_m) -> float:
     return np.clip(1- distance_m / 5, 0, 1)
+
+@dataclass(frozen=True, slots=True)
+class LoopStatus:
+    goal: str | None
+    target: str | None
+    score: float | None
+    emotions: dict[str, float]
+    ticks: int
+    call_in_flight: bool
 
 class LiveLoop:
     core: EmotionCore
@@ -52,6 +62,8 @@ class LiveLoop:
         self.last_quiet_s = 0.0
         self.waiting_switch = None
         self.waiting_since = 0.0
+        self.tick_count = 0
+        self.most_recent_ranked = []
         
     def familiarity(self, entity_id) -> float:
         return 1 - 0.5 ** (self.seen_s.get(entity_id, 0.0) / 60)
@@ -69,6 +81,7 @@ class LiveLoop:
             raise ValueError("[step]: dt can't be negative")
         
         self.last_t = now_s
+        self.tick_count+=1
 
         for e in entities:
             if e.entity_id in self.seen_s:
@@ -141,7 +154,7 @@ class LiveLoop:
         if entities:
             now_moment = dataclasses.replace(moment, emotions=after)
             ranked = self.scorer.rank(candidates(now_moment), now_moment, traits=self.traits, sat=self.selector.satiation)
-
+            self.most_recent_ranked = ranked
             # 1. A call has finished: commit a switch's answer, print any thought.
             if self.in_flight is not None and self.in_flight.done():
                 lines += self._read_call(ranked, now_s)
@@ -244,3 +257,16 @@ class LiveLoop:
                     want = f"want {cur.option_id} {score:.2f} ({source})"
                     self.last_want = cur.option_id
                     return want
+                
+    def status(self) -> LoopStatus:
+        cur = self.selector.current
+        goal, target, score = None, None, None
+        if cur is not None:
+            goal, target = cur.goal, cur.target
+            for item in self.most_recent_ranked:
+                if item.candidate.option_id == cur.option_id:
+                    score = item.score
+        emotions = dataclasses.asdict(self.core.state)
+        ticks = self.tick_count
+        call_in_flight = self.in_flight is not None
+        return LoopStatus(goal=goal, target=target, score=score, emotions=emotions, ticks=ticks, call_in_flight=call_in_flight)

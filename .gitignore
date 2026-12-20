@@ -7,3 +7,8 @@ models/
 *.gguf
 arducam_*.png
 changelist.md
+ros/build/
+ros/install/
+ros/log/
+*.mcap
+ros/**/rosbag*/
