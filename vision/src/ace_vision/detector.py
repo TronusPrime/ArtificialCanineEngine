@@ -39,15 +39,20 @@ class YoloxDetector:
         model_path = Path(model_path)
         if not model_path.exists():
             raise FileNotFoundError(f"[YoloxDetector]: no weights at {model_path}; see this module's docstring")
-        wanted = ("CUDAExecutionProvider", "CPUExecutionProvider")
-        providers = [p for p in wanted if p in ort.get_available_providers()]
-        self.session = ort.InferenceSession(str(model_path), providers=providers)
-        self.input_name = self.session.get_inputs()[0].name
-        _, _, self.in_h, self.in_w = self.session.get_inputs()[0].shape
+        self._load(model_path=model_path)
         self.score_threshold = score_threshold
         self.nms_iou = nms_iou
         self._grids, self._strides = self._make_grids()
 
+    def _load(self, model_path):
+        wanted = ("CUDAExecutionProvider", "CPUExecutionProvider")
+        providers = [p for p in wanted if p in ort.get_available_providers()]
+        self.session = ort.InferenceSession(str(model_path), providers=providers)
+        self.backend = self.session.get_providers()[0]
+        self.input_name = self.session.get_inputs()[0].name
+        _, _, self.in_h, self.in_w = self.session.get_inputs()[0].shape
+        return self.in_h, self.in_w
+        
     def _make_grids(self):
         grids, strides = [], []
         for s in (8, 16, 32):
@@ -67,11 +72,14 @@ class YoloxDetector:
         padded[: resized.shape[0], : resized.shape[1]] = resized
         blob = padded.transpose(2, 0, 1)[None].astype(np.float32)
         return np.ascontiguousarray(blob), r
+    
+    def _infer(self, blob):
+        return self.session.run(None, {self.input_name: blob})[0][0]
 
     def raw_candidates(self, frame_bgr):
         """Boxes (x1, y1, x2, y2 in frame pixels), scores and class ids above the score threshold, before NMS."""
         blob, r = self._preprocess(frame_bgr)
-        out = self.session.run(None, {self.input_name: blob})[0][0]       # (8400, 85)
+        out = self._infer(blob)
         xy = (out[:, :2] + self._grids) * self._strides
         wh = np.exp(out[:, 2:4]) * self._strides
         cls = out[:, 5:].argmax(axis=1)
@@ -100,3 +108,30 @@ class YoloxDetector:
                 dets.append(Detection(tuple(float(v) for v in boxes[i]), score, COCO_CLASSES[int(c)]))
         dets.sort(key=lambda d: d.score, reverse=True)
         return dets
+
+class TrtDetector(YoloxDetector):
+    """The same detector, with the model run by a TensorRT engine on the GPU."""
+
+    def _load(self, model_path):
+        import tensorrt as trt
+        from cuda.bindings import runtime as cuda
+        self._cuda = cuda
+        self._runtime = trt.Runtime(trt.Logger(trt.Logger.WARNING))
+        self.engine = self._runtime.deserialize_cuda_engine(Path(model_path).read_bytes())
+        self.context = self.engine.create_execution_context()
+        _, _, self.in_h, self.in_w = self.engine.get_tensor_shape("images")
+        self._out = np.empty(tuple(self.engine.get_tensor_shape("output")), dtype=np.float32)
+        in_bytes = 3 * self.in_h * self.in_w * 4
+        self.backend = "TensorRT"
+        _, self._gpu_in = cuda.cudaMalloc(in_bytes)
+        _, self._gpu_out = cuda.cudaMalloc(self._out.nbytes)
+        
+    def _infer(self, blob):
+        cuda = self._cuda
+        # 1. picture -> GPU
+        cuda.cudaMemcpy(self._gpu_in, blob.ctypes.data, blob.nbytes, cuda.cudaMemcpyKind.cudaMemcpyHostToDevice)
+        # 2. run
+        self.context.execute_v2([self._gpu_in, self._gpu_out])
+        # 3. answer -> back from the GPU
+        cuda.cudaMemcpy(self._out.ctypes.data, self._gpu_out, self._out.nbytes, cuda.cudaMemcpyKind.cudaMemcpyDeviceToHost)
+        return self._out[0]
