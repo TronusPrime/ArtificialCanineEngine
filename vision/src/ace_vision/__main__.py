@@ -13,7 +13,7 @@ from collections import deque
 import cv2
 
 from ace_vision.capture import LatestFrame, start_camera
-from ace_vision.detector import DEFAULT_MODEL, YoloxDetector
+from ace_vision.detector import DEFAULT_MODEL, TrtDetector, YoloxDetector
 from ace_vision.motion import MotionCheck
 from ace_vision.percepts import entity_records
 from ace_vision.wire import encode_tick
@@ -91,13 +91,18 @@ def main():
     args = ap.parse_args()
 
     known_size_m = {"sports ball": args.ball_m}
-    detector = YoloxDetector(DEFAULT_MODEL.with_name(args.model + ".onnx"))
+    engine = DEFAULT_MODEL.with_name(args.model + ".engine")
+    if engine.exists():
+        detector = TrtDetector(engine)
+    else:
+        detector = YoloxDetector(DEFAULT_MODEL.with_name(args.model + ".onnx"))
+
     motion = MotionCheck()
     buf = LatestFrame()
     start_camera(buf, index=args.index)
     lat = open(args.latency_log, "a") if args.latency_log else None
-    log(f"[vision] detector on {detector.session.get_providers()[0]}, f_px={args.f_px}, waiting for frames...")
-
+    log(f"[vision] detector on {detector.backend}, f_px={args.f_px}, waiting for frames...")
+    
     while buf.get() is None:
         time.sleep(0.01)
 

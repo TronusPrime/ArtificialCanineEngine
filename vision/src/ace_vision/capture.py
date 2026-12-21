@@ -1,7 +1,8 @@
 import threading
 import time
-
 import numpy as np
+import cv2
+import sys
 
 class LatestFrame:
     def __init__(self):
@@ -26,12 +27,15 @@ class LatestFrame:
 
 def start_camera(buf, index=0, width=2560, height=720, fps=30) -> threading.Thread:
     """Open the stereo camera and feed its left eye into `buf` from a daemon thread.
-    Windows capture (MSMF): usbipd can't carry the camera's USB3 video into WSL.
     The mode is set before the first read; changing it on an open capture gives crops.
     """
-    import cv2
-
-    cap = cv2.VideoCapture(index, cv2.CAP_MSMF)
+    source = sys.platform
+    if source == "win32":
+        cap = cv2.VideoCapture(index, cv2.CAP_MSMF)
+    elif source == "linux":
+        cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
+    else:
+        raise RuntimeError(f"[start_camera]: invalid source {source}")
     if not cap.isOpened():
         raise RuntimeError(f"[start_camera]: camera {index} did not open")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
